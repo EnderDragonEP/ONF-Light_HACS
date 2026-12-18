@@ -1,0 +1,46 @@
+name: Question / help
+description: Ask a question or get help with setup and usage.
+title: "question: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        # ONF Light question
+
+        Before creating a new question, please keep the following in mind:
+
+        - **Do not submit a duplicate question**: Search for existing questions [here](https://github.com/EnderDragonEP/ONF-Light_HACS/issues?q=is%3Aissue+label%3Aquestion).
+        - **Read the docs first**: many setup questions are answered in the [README](https://github.com/EnderDragonEP/ONF-Light_HACS#readme).
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What are you trying to do, and where are you stuck?
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What have you tried?
+      description: Settings you changed, steps you followed, docs or issues you already read.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Integration version, Home Assistant version, light model, and Bluetooth adapter or proxy.
+      placeholder: 1.2.1, Core 2026.12.1, MIST O+ YW, ESPHome Bluetooth proxy
+  - type: checkboxes
+    id: acknowledgements
+    attributes:
+      label: Acknowledgements
+      description: Your question will be closed if you don't follow the checklist below.
+      options:
+        - label: I have checked all open and closed questions and this is not a duplicate.
+          required: true
+        - label: I have chosen an appropriate title.
+          required: true
+        - label: All requested information has been provided properly.
+          required: true
+        - label: I have read the README and documentation.
+          required: true
