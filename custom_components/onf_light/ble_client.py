@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from bleak import BleakClient
 from bleak.backends.device import BLEDevice
@@ -29,6 +29,11 @@ from .const import (
     CHAR_NOTIFY_UUID,
     CHAR_WRITE_UUID,
     COMMAND_RETRIES,
+    CONN_LATENCY,
+    CONN_MAX_INTERVAL,
+    CONN_MIN_INTERVAL,
+    CONN_SUPERVISION_TIMEOUT,
+    CONN_TIMING_DELAY,
     CONNECT_MAX_ATTEMPTS,
     CONNECT_TIMEOUT,
     DEVICE_APPEAR_CHECK_INTERVAL,
@@ -75,6 +80,7 @@ class ONFLightBLEClient:
         self._connected_at: float = 0.0
         self._last_activity: float = 0.0
         self._idle_disconnect_task: asyncio.Task | None = None
+        self._timing_task: asyncio.Task[None] | None = None
         self._response_event = asyncio.Event()
         self._response_data: bytes = b""
         self._reply_parser: Callable[[bytes], object | None] | None = None
@@ -304,9 +310,83 @@ class ONFLightBLEClient:
 
         # Start idle-disconnect watchdog
         self._schedule_idle_disconnect()
+        self._schedule_timing_request(client)
         self._fire_connection_callbacks()
 
         return client
+
+    def _schedule_timing_request(self, client: BleakClient) -> None:
+        """Ask for the connection timing of a phone, shortly after connecting."""
+        self._cancel_timing_task()
+        set_params = getattr(client, "set_connection_params", None)
+        if set_params is None or not self._timing_can_be_set():
+            return
+        self._timing_task = asyncio.create_task(
+            self._request_timing(client, set_params)
+        )
+
+    @staticmethod
+    def _timing_can_be_set() -> bool:
+        """Return False where Home Assistant can't change the timing on its adapters.
+
+        That is a container without the NET_ADMIN and NET_RAW capabilities.
+        Home Assistant doesn't apply its own fast timing there either, and it
+        would log a warning for every request.
+        """
+        try:
+            from habluetooth import get_manager  # noqa: PLC0415
+
+            return get_manager().get_bluez_mgmt_ctl() is not None
+        except Exception:  # noqa: BLE001 - an unknown Home Assistant version: just ask
+            return True
+
+    async def _request_timing(
+        self,
+        client: BleakClient,
+        set_params: Callable[[int, int, int, int], Awaitable[None]],
+    ) -> None:
+        """Switch the connection to the timing a phone uses. Never raises.
+
+        Home Assistant opens connections on local adapters with a 7.5 ms
+        interval and then sets 8.75-11.25 ms. When a light then asks for a
+        slower interval, Linux refuses, because the request is above the
+        interval the connection started with. MIST O+ YW lights were seen to
+        hang up 95 s after every connect, which is what Nordic-based firmware
+        does after three refusals. With the timing of a phone the light has
+        nothing to ask for.
+
+        The wait lets Home Assistant's own change finish; a controller can
+        refuse a second change that arrives while the first is still running.
+        """
+        await asyncio.sleep(CONN_TIMING_DELAY)
+        if client is not self._client or not client.is_connected:
+            return
+        try:
+            async with asyncio.timeout(GATT_TIMEOUT):
+                await set_params(
+                    CONN_MIN_INTERVAL,
+                    CONN_MAX_INTERVAL,
+                    CONN_LATENCY,
+                    CONN_SUPERVISION_TIMEOUT,
+                )
+        except Exception as err:  # noqa: BLE001 - the connection works without it
+            _LOGGER.debug(
+                "Could not set the connection timing of %s: %r", self._address, err
+            )
+        else:
+            _LOGGER.debug(
+                "Asked for a %g-%g ms connection interval for %s",
+                CONN_MIN_INTERVAL * 1.25,
+                CONN_MAX_INTERVAL * 1.25,
+                self._address,
+            )
+
+    def _cancel_timing_task(self) -> None:
+        """Drop a timing request that hasn't been sent yet."""
+        task = self._timing_task
+        self._timing_task = None
+        if task is not None:
+            task.cancel()
 
     def _on_disconnected(self, client: BleakClient) -> None:
         """Handle a disconnect reported by the BLE stack (e.g. light went out of range)."""
@@ -321,6 +401,7 @@ class ONFLightBLEClient:
         )
         self._client = None
         self._cancel_idle_task()
+        self._cancel_timing_task()
         # Release the D-Bus socket; repeated drops would otherwise pile them up.
         task = asyncio.create_task(self._close_client(client))
         self._cleanup_tasks.add(task)
@@ -378,6 +459,7 @@ class ONFLightBLEClient:
         client = self._client
         self._client = None
         self._cancel_idle_task()
+        self._cancel_timing_task()
         if client is None:
             return
         try:

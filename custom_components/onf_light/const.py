@@ -60,6 +60,15 @@ LATE_REPLY_WINDOW = 30.0  # A reply that timed out may still arrive this long; t
 BLE_DISCONNECT_DELAY = 0.3
 COMMAND_RETRIES = 3
 
+# Connection timing asked for after connecting: the timing a phone uses. With
+# Home Assistant's own timing on local adapters (7.5-11.25 ms) MIST O+ YW lights
+# were seen to hang up 95 s after every connect.
+CONN_TIMING_DELAY = 1.0  # Lets Home Assistant's own timing change finish first
+CONN_MIN_INTERVAL = 24  # x 1.25 ms = 30 ms
+CONN_MAX_INTERVAL = 40  # x 1.25 ms = 50 ms
+CONN_LATENCY = 0
+CONN_SUPERVISION_TIMEOUT = 500  # x 10 ms = 5 s
+
 # Connection management
 IDLE_DISCONNECT_SECONDS = 30.0  # Disconnect after 30s of inactivity
 COMMAND_DEBOUNCE_SECONDS = 0.15  # Debounce rapid slider adjustments

@@ -39,6 +39,8 @@ class FakeLight:
         self.written = []  # Every command the light received.
         self.write_errors = []
         self.notify_errors = []
+        self.timing = []  # Every connection timing that was asked for.
+        self.timing_errors = []
         self.hang = set()  # Operations that never return.
         self.slow = set()  # Operations that take a moment.
         self.entered = asyncio.Event()  # Set when a slow or hanging call starts.
@@ -120,6 +122,12 @@ class FakeClient:
     async def clear_cache(self):
         self.light.cache_cleared += 1
 
+    async def set_connection_params(self, min_interval, max_interval, latency, timeout):
+        await self.light.step("timing")
+        if self.light.timing_errors:
+            raise self.light.timing_errors.pop(0)
+        self.light.timing.append((min_interval, max_interval, latency, timeout))
+
     async def disconnect(self):
         await self.light.step("disconnect")
         if self.is_connected:
@@ -135,7 +143,9 @@ class FakeClient:
 @pytest.fixture
 def ble(monkeypatch):
     """Import ble_client with stand-ins, and with short timeouts."""
-    state = types.SimpleNamespace(light=None)
+    # management: what Home Assistant uses to set the timing on local adapters.
+    state = types.SimpleNamespace(light=None, management=object())
+    manager = types.SimpleNamespace(get_bluez_mgmt_ctl=lambda: state.management)
 
     async def establish_connection(_cls, _device, _name, disconnected_callback, **_kw):
         light = state.light
@@ -158,6 +168,7 @@ def ble(monkeypatch):
         "bleak": {"BleakClient": FakeClient},
         "bleak.backends": {},
         "bleak.backends.device": {"BLEDevice": object},
+        "habluetooth": {"get_manager": lambda: manager},
         "bleak.exc": {
             "BleakError": BleakError,
             "BleakCharacteristicNotFoundError": BleakCharacteristicNotFoundError,
@@ -191,6 +202,7 @@ def ble(monkeypatch):
         "DEVICE_APPEAR_TIMEOUT": 0.1,
         "DEVICE_APPEAR_CHECK_INTERVAL": 0.01,
         "BLE_RESPONSE_TIMEOUT": 0.05,
+        "CONN_TIMING_DELAY": 0.03,
     }.items():
         monkeypatch.setattr(module, name, value, raising=False)
 
@@ -206,6 +218,7 @@ def ble(monkeypatch):
         asyncio.run(main())
 
     run.module = module
+    run.bluetooth = state
     yield run
     sys.modules.pop("onf_light.ble_client", None)
 
@@ -447,6 +460,80 @@ def test_overlapping_disconnects_during_a_connect_do_not_leave_a_link_open(ble):
         assert await command is None
         assert not light.linked
         assert light.open_sockets == 0
+
+    ble(scenario)
+
+
+PHONE_TIMING = (24, 40, 0, 500)  # 30-50 ms interval, no latency, 5 s timeout
+
+
+def test_asks_for_the_timing_of_a_phone_after_every_connect(ble):
+    """With Home Assistant's fast timing the lights hang up after 95 seconds."""
+
+    async def scenario(client, light):
+        assert await client.get_state() == (50, 40)
+        assert light.timing == []  # Home Assistant's own change comes first.
+        await asyncio.sleep(0.1)
+        assert light.timing == [PHONE_TIMING]
+        light.drop()
+        assert await client.get_state() == (50, 40)
+        await asyncio.sleep(0.1)
+        assert light.timing == [PHONE_TIMING, PHONE_TIMING]
+        assert light.connects == 2
+
+    ble(scenario)
+
+
+@pytest.mark.parametrize("ending", ["disconnect", "drop"])
+def test_does_not_ask_for_timing_on_a_connection_that_has_ended(ble, ending):
+    async def scenario(client, light):
+        assert await client.get_state() == (50, 40)
+        if ending == "drop":
+            light.drop()
+        else:
+            await client.disconnect()
+        await asyncio.sleep(0.1)
+        assert light.timing == []
+
+    ble(scenario)
+
+
+@pytest.mark.parametrize("problem", ["error", "hang"])
+def test_connection_is_kept_when_the_timing_request_fails(ble, problem):
+    async def scenario(client, light):
+        if problem == "hang":
+            light.hang.add("timing")
+        else:
+            light.timing_errors.append(BleakError("not supported"))
+        assert await client.get_state() == (50, 40)
+        await asyncio.sleep(0.2)  # Past the delay and the timeout of the request.
+        assert await client.get_state() == (50, 40)
+        assert (light.connects, light.disconnects) == (1, 0)
+
+    ble(scenario)
+
+
+def test_works_on_a_home_assistant_that_cannot_set_the_timing(ble, monkeypatch):
+    """Older versions have no set_connection_params."""
+    monkeypatch.delattr(FakeClient, "set_connection_params")
+
+    async def scenario(client, light):
+        assert await client.get_state() == (50, 40)
+        await asyncio.sleep(0.1)
+        assert await client.get_state() == (50, 40)
+        assert light.connects == 1
+
+    ble(scenario)
+
+
+def test_does_not_ask_for_timing_without_bluetooth_management(ble):
+    """Home Assistant would log a warning for every request."""
+    ble.bluetooth.management = None
+
+    async def scenario(client, light):
+        assert await client.get_state() == (50, 40)
+        await asyncio.sleep(0.1)
+        assert light.timing == []
 
     ble(scenario)
 
