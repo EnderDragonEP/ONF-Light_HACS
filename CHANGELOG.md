@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.2-beta.1
+
+This is a test version. Install it only if your lights lose the Bluetooth connection every 100 seconds or so.
+
+### Bluetooth connection
+
+- **The integration now asks for the connection timing that a phone uses.** One second after connecting, it asks Home Assistant for a 30–50 ms connection interval. Before, the connection kept Home Assistant's own faster timing, and MIST O+ YW lights on a Raspberry Pi ended the connection 95 seconds after every connect. Whether this stops the disconnects is what this version is meant to find out.
+- **How to check.** Enable debug logging for ONF Light for 5 minutes. The line `Asked for a 30-50 ms connection interval` should follow each connect, and `dropped the connection after 95 s` should no longer appear.
+- **Nothing changes where Home Assistant cannot set the timing.** That is the case on older Home Assistant versions.
+
 ## 1.3.1
 
 ### Device configuration
