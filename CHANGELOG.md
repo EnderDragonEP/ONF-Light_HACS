@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.1
+
+### Device configuration
+
+- **The Device Configuration dialog now opens with a short menu.** Choose **Timer Schedules** or **Connection Settings**. Before, both were on one page with up to 29 fields.
+- **Each timer has its own section on the Timer Schedules page.** The sections of enabled timers are open and the others are closed. Open a section to turn that timer on or to change it.
+- **Saving connection settings no longer sends the timer schedule to the light.** Before, changing any setting sent the schedule again, and if no timers were enabled in Home Assistant, that cleared timers you had set in the ONF Link app. To send the schedule again, for example after manual control switched it off, save the Timer Schedules page.
+
 ## 1.3.0
 
 ### Bluetooth connection fixes
