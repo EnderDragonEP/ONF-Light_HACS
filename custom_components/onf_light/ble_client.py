@@ -13,8 +13,13 @@ from collections.abc import Callable
 
 from bleak import BleakClient
 from bleak.backends.device import BLEDevice
-from bleak.exc import BleakError
-from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
+from bleak.exc import BleakCharacteristicNotFoundError, BleakError
+from bleak_retry_connector import (
+    BLEAK_RETRY_EXCEPTIONS,
+    BleakClientWithServiceCache,
+    close_stale_connections_by_address,
+    establish_connection,
+)
 from homeassistant.components.bluetooth import async_ble_device_from_address
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -25,10 +30,21 @@ from .const import (
     CHAR_WRITE_UUID,
     COMMAND_RETRIES,
     CONNECT_MAX_ATTEMPTS,
+    CONNECT_TIMEOUT,
+    DEVICE_APPEAR_CHECK_INTERVAL,
+    DEVICE_APPEAR_TIMEOUT,
+    DISCONNECT_TIMEOUT,
+    GATT_TIMEOUT,
     IDLE_DISCONNECT_SECONDS,
+    LATE_REPLY_WINDOW,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# BLEAK_RETRY_EXCEPTIONS also covers the errors bleak raises when the D-Bus
+# socket dies under it (EOFError, AttributeError). Missing one would leave a dead
+# client in place, and every later command would fail the same way.
+_BLE_ERRORS = (*BLEAK_RETRY_EXCEPTIONS, OSError)
 
 
 class _ConnectionFailedError(Exception):
@@ -50,10 +66,19 @@ class ONFLightBLEClient:
         self._idle_disconnect_seconds: float = idle_disconnect_seconds
         self._lock = asyncio.Lock()
         self._client: BleakClient | None = None
+        self._connect_task: asyncio.Task[BleakClient] | None = None
+        self._connect_aborted = False
+        self._cleanup_tasks: set[asyncio.Task[None]] = set()
+        self._disconnects_pending = 0
+        self._stopped = False
+        self._failure_logged = False
+        self._connected_at: float = 0.0
         self._last_activity: float = 0.0
         self._idle_disconnect_task: asyncio.Task | None = None
         self._response_event = asyncio.Event()
         self._response_data: bytes = b""
+        self._reply_parser: Callable[[bytes], object | None] | None = None
+        self._late_reply_until: float = 0.0
         self._connection_callbacks: list[Callable[[], None]] = []
 
     @property
@@ -93,7 +118,14 @@ class ONFLightBLEClient:
     def _notification_handler(self, _sender: int, data: bytearray) -> None:
         """Handle BLE notification responses."""
         _LOGGER.debug("Received notification: %s", data)
-        self._response_data = bytes(data)
+        reply = bytes(data)
+        if self._reply_parser is not None and self._reply_parser(reply) is None:
+            # For example a late reply to an earlier command.
+            _LOGGER.warning(
+                "Ignoring unexpected reply from %s: %s", self._address, reply
+            )
+            return
+        self._response_data = reply
         self._response_event.set()
 
     @staticmethod
@@ -107,34 +139,133 @@ class ONFLightBLEClient:
         return response.decode("ascii").strip().rstrip("\x00")
 
     def _parse_state_response(self, response: bytes) -> tuple[int, int] | None:
-        """Parse an lx? response payload into brightness and CCT."""
+        """Parse an lx? response into brightness and CCT, or None if it isn't one."""
         try:
-            text = self._decode_ascii_response(response)
-            _LOGGER.debug("State response: '%s'", text)
-            parts = text.split("%")
-            if len(parts) < 2:
-                return None
+            parts = self._decode_ascii_response(response).split("%")
             return (int(parts[0]), int(parts[1]))
-        except (ValueError, UnicodeDecodeError) as err:
-            _LOGGER.warning(
-                "Failed to parse state response '%s': %s", response, err
-            )
+        except (ValueError, IndexError, UnicodeDecodeError):
             return None
 
     def _parse_brightness_response(self, response: bytes) -> int | None:
-        """Parse an lv? response payload into brightness."""
+        """Parse an lv? response into brightness, or None if it isn't one."""
         try:
-            text = self._decode_ascii_response(response).replace("%", "")
-            _LOGGER.debug("Brightness response: '%s'", text)
-            return int(text)
-        except (ValueError, UnicodeDecodeError) as err:
-            _LOGGER.warning(
-                "Failed to parse brightness response '%s': %s", response, err
-            )
+            return int(self._decode_ascii_response(response).replace("%", ""))
+        except (ValueError, UnicodeDecodeError):
             return None
 
+    @staticmethod
+    async def _finish[T](task: asyncio.Task[T]) -> T:
+        """Wait for a connect or disconnect to end, even if we are cancelled.
+
+        A new slider value cancels the command before it. If that cancelled a
+        connect or disconnect halfway, the link would stay open in BlueZ with
+        nobody owning it: the light then stops advertising and can't be found
+        again. The caller keeps the lock while waiting, so the next command
+        sees a settled connection. The tasks passed in have their own timeouts.
+        """
+        cancelled = False
+        while not task.done():
+            try:
+                await asyncio.wait([task])
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            if not task.cancelled():
+                task.exception()  # Mark as retrieved; nobody is left to handle it.
+            raise asyncio.CancelledError
+        if task.cancelled():
+            raise BleakError("aborted")
+        return task.result()
+
+    async def _release_stale_link(self) -> None:
+        """Drop a link to the light that BlueZ still holds on any adapter.
+
+        Only call this while we have no client of our own. BlueZ keeps a link
+        after a failed disconnect or a Home Assistant crash, and a connected
+        light doesn't advertise. Does nothing for ESPHome Bluetooth proxies.
+        """
+        try:
+            async with asyncio.timeout(DISCONNECT_TIMEOUT):
+                await close_stale_connections_by_address(self._address)
+        except Exception as err:  # noqa: BLE001 - best effort, connecting may still work
+            _LOGGER.debug(
+                "Could not release stale links to %s: %r", self._address, err
+            )
+
+    async def _find_ble_device(self) -> BLEDevice:
+        """Return the light's BLEDevice, waiting briefly for it to advertise.
+
+        A light needs a moment to start advertising again after a disconnect.
+        """
+        deadline = time.monotonic() + DEVICE_APPEAR_TIMEOUT
+        while (ble_device := self._get_ble_device()) is None:
+            if time.monotonic() >= deadline:
+                raise BleakError(
+                    "not advertising (it may be off, out of range, or connected "
+                    "to another device such as the ONF Link app)"
+                )
+            await asyncio.sleep(DEVICE_APPEAR_CHECK_INTERVAL)
+        return ble_device
+
+    async def _connect(self) -> BleakClient:
+        """Open a new connection and subscribe to notifications."""
+        if self._cleanup_tasks:
+            # A late disconnect of the old client must not hit the new link.
+            await asyncio.wait(self._cleanup_tasks)
+        await self._release_stale_link()
+        ble_device = await self._find_ble_device()
+
+        _LOGGER.debug("Connecting to %s", self._address)
+        client: BleakClient | None = None
+        try:
+            async with asyncio.timeout(CONNECT_TIMEOUT):
+                client = await establish_connection(
+                    BleakClientWithServiceCache,
+                    ble_device,
+                    self._address,
+                    disconnected_callback=self._on_disconnected,
+                    max_attempts=CONNECT_MAX_ATTEMPTS,
+                )
+            async with asyncio.timeout(GATT_TIMEOUT):
+                await client.start_notify(
+                    CHAR_NOTIFY_UUID, self._notification_handler
+                )
+            if not client.is_connected:
+                raise BleakError("disconnected during setup")
+        except BaseException as err:
+            # Includes CancelledError: never leak a live link that we didn't store.
+            if client is not None:
+                if isinstance(err, BleakCharacteristicNotFoundError):
+                    # The cached service list is wrong; without this every
+                    # reconnect would load the same bad cache.
+                    await self._clear_service_cache(client)
+                await self._close_client(client)
+            raise
+        return client
+
+    async def _clear_service_cache(self, client: BleakClientWithServiceCache) -> None:
+        """Forget the cached GATT services so the next connect reads them again."""
+        try:
+            async with asyncio.timeout(GATT_TIMEOUT):
+                await client.clear_cache()
+        except Exception as err:  # noqa: BLE001 - best effort cleanup
+            _LOGGER.debug("Could not clear cache of %s: %r", self._address, err)
+
+    async def _close_client(self, client: BleakClient) -> None:
+        """Close a client. Never raises (except on cancellation) and never hangs.
+
+        Also needed after the light dropped the link by itself: bleak only closes
+        the client's D-Bus socket in disconnect().
+        """
+        try:
+            async with asyncio.timeout(DISCONNECT_TIMEOUT):
+                await client.disconnect()
+        except Exception as err:  # noqa: BLE001 - the next connect releases the link
+            _LOGGER.debug("Error disconnecting from %s: %r", self._address, err)
+
     async def _ensure_connected(self) -> BleakClient:
-        """Get or create an active BLE connection."""
+        """Get or create an active BLE connection. Callers must hold the lock."""
+        self._raise_if_closing()
         if self._client is not None and self._client.is_connected:
             self._last_activity = time.monotonic()
             return self._client
@@ -142,32 +273,34 @@ class ONFLightBLEClient:
         # Clean up dead client
         await self._do_disconnect()
 
-        ble_device = self._get_ble_device()
-        if ble_device is None:
-            raise BleakError(
-                f"Device {self._address} not found in Bluetooth manager"
-            )
-
-        _LOGGER.debug("Connecting to %s", self._address)
-        client = await establish_connection(
-            BleakClientWithServiceCache,
-            ble_device,
-            self._address,
-            disconnected_callback=self._on_disconnected,
-            max_attempts=CONNECT_MAX_ATTEMPTS,
-        )
+        self._raise_if_closing()
+        self._connect_aborted = False
+        self._connect_task = asyncio.create_task(self._connect_and_store())
         try:
-            await client.start_notify(CHAR_NOTIFY_UUID, self._notification_handler)
-        except (BleakError, TimeoutError, OSError):
-            # Don't leak a live link that we never stored.
-            try:
-                await client.disconnect()
-            except (BleakError, TimeoutError, OSError):
-                pass
-            raise
+            return await self._finish(self._connect_task)
+        finally:
+            self._connect_task = None
+
+    def _raise_if_closing(self) -> None:
+        """Fail a command at once while a disconnect waits for the lock.
+
+        A command that queued up first would otherwise start a new connection
+        attempt and keep the disconnect waiting for it.
+        """
+        if self._stopped or self._disconnects_pending:
+            raise BleakError("disconnecting")
+
+    async def _connect_and_store(self) -> BleakClient:
+        """Connect and make the new client the active one."""
+        client = await self._connect()
         self._client = client
-        self._last_activity = time.monotonic()
-        _LOGGER.debug("Connected to %s", self._address)
+        self._connected_at = self._last_activity = time.monotonic()
+        self._late_reply_until = 0.0
+        if self._failure_logged:
+            self._failure_logged = False
+            _LOGGER.info("Reconnected to %s", self._address)
+        else:
+            _LOGGER.debug("Connected to %s", self._address)
 
         # Start idle-disconnect watchdog
         self._schedule_idle_disconnect()
@@ -180,9 +313,18 @@ class ONFLightBLEClient:
         if client is not self._client:
             # Our own _do_disconnect already cleared the reference.
             return
-        _LOGGER.debug("%s disconnected", self._address)
+        _LOGGER.debug(
+            "%s dropped the connection after %.0f s (last activity %.0f s ago)",
+            self._address,
+            time.monotonic() - self._connected_at,
+            time.monotonic() - self._last_activity,
+        )
         self._client = None
         self._cancel_idle_task()
+        # Release the D-Bus socket; repeated drops would otherwise pile them up.
+        task = asyncio.create_task(self._close_client(client))
+        self._cleanup_tasks.add(task)
+        task.add_done_callback(self._cleanup_tasks.discard)
         self._fire_connection_callbacks()
 
     def _cancel_idle_task(self) -> None:
@@ -234,74 +376,130 @@ class ONFLightBLEClient:
     async def _do_disconnect(self) -> None:
         """Disconnect and clean up. Callers must hold the lock (or be tearing down)."""
         client = self._client
-        had_connection = client is not None
         self._client = None
         self._cancel_idle_task()
-        if client is not None and client.is_connected:
-            try:
-                await client.stop_notify(CHAR_NOTIFY_UUID)
-            except (BleakError, OSError):
-                pass
-            try:
-                await client.disconnect()
-            except (BleakError, OSError):
-                pass
-        if had_connection:
+        if client is None:
+            return
+        try:
+            await self._finish(asyncio.create_task(self._close_client(client)))
+        finally:
             self._fire_connection_callbacks()
 
     async def disconnect(self) -> None:
-        """Public disconnect."""
-        async with self._lock:
-            await self._do_disconnect()
+        """Public disconnect.
+
+        Aborts a connection attempt that is in progress, and fails the commands
+        that are already waiting for the lock.
+        """
+        self._disconnects_pending += 1
+        try:
+            if self._connect_task is not None and not self._connect_aborted:
+                # Only once: a second cancel would hit the cleanup that the
+                # first one started, and leave the link open.
+                self._connect_aborted = True
+                self._connect_task.cancel()
+            async with self._lock:
+                await self._do_disconnect()
+        finally:
+            self._disconnects_pending -= 1
+
+    async def stop(self) -> None:
+        """Disconnect for good; later commands fail instead of reconnecting."""
+        self._stopped = True
+        await self.disconnect()
+
+    def _log_failure(self, message: str, *args: object) -> None:
+        """Log the first failure as a warning and repeats as debug.
+
+        Retries keep running, so an unplugged light would otherwise fill the log. Reset once a connection succeeds.
+        """
+        level = logging.DEBUG if self._failure_logged else logging.WARNING
+        self._failure_logged = True
+        _LOGGER.log(level, message, *args)
 
     async def _send_command(
-        self, data: bytes, wait_response: bool = False
+        self,
+        data: bytes,
+        wait_response: bool = False,
+        parser: Callable[[bytes], object | None] | None = None,
     ) -> bytes | None:
-        """Send a command over the managed connection."""
+        """Send a command over the managed connection.
+
+        With a parser, only a notification that it can parse counts as the reply.
+        """
         async with self._lock:
             try:
+                if (
+                    wait_response
+                    and parser is None
+                    and time.monotonic() < self._late_reply_until
+                ):
+                    # A reply to an earlier command is overdue and may still
+                    # arrive. Nothing tells it apart from the reply to this
+                    # command, so start on a fresh connection.
+                    await self._do_disconnect()
                 client = await self._ensure_connected()
-            except (BleakError, TimeoutError, OSError) as err:
-                _LOGGER.warning(
-                    "Failed to connect to %s: %s", self._address, err
-                )
-                await self._do_disconnect()
+            except _BLE_ERRORS as err:
+                reason = str(err) or type(err).__name__
+                if self._stopped or self._disconnects_pending:
+                    _LOGGER.debug(
+                        "Not sending %s to %s: %s", data, self._address, reason
+                    )
+                else:
+                    self._log_failure(
+                        "Failed to connect to %s: %s", self._address, reason
+                    )
                 raise _ConnectionFailedError from err
 
+            self._reply_parser = parser
             self._response_event.clear()
             self._response_data = b""
-
-            _LOGGER.debug("Sending command to %s: %s", self._address, data)
             try:
-                await client.write_gatt_char(CHAR_WRITE_UUID, data)
-            except (BleakError, TimeoutError, OSError) as err:
-                _LOGGER.warning(
-                    "Failed to write to %s: %s", self._address, err
-                )
-                await self._do_disconnect()
-                return None
+                _LOGGER.debug("Sending command to %s: %s", self._address, data)
+                try:
+                    async with asyncio.timeout(GATT_TIMEOUT):
+                        await client.write_gatt_char(CHAR_WRITE_UUID, data)
+                except _BLE_ERRORS as err:
+                    _LOGGER.warning(
+                        "Failed to write to %s: %s",
+                        self._address,
+                        str(err) or type(err).__name__,
+                    )
+                    await self._do_disconnect()
+                    return None
 
-            self._last_activity = time.monotonic()
-
-            if wait_response:
+                self._last_activity = time.monotonic()
+                if not wait_response:
+                    return b""
                 try:
                     await asyncio.wait_for(
                         self._response_event.wait(), timeout=BLE_RESPONSE_TIMEOUT
                     )
-                    self._last_activity = time.monotonic()
-                    return self._response_data
                 except TimeoutError:
                     _LOGGER.warning(
                         "Timeout waiting for response from %s", self._address
                     )
+                    # If the connection is kept, this reply may still turn up.
+                    self._late_reply_until = time.monotonic() + LATE_REPLY_WINDOW
                     return None
-
-            return b""
+                self._last_activity = time.monotonic()
+                return self._response_data
+            finally:
+                self._reply_parser = None
 
     async def _send_with_retry(
-        self, data: bytes, wait_response: bool = False
+        self,
+        data: bytes,
+        wait_response: bool = False,
+        parser: Callable[[bytes], object | None] | None = None,
     ) -> bytes | None:
         """Send command with retries, reconnecting on failure.
+
+        One missed reply to a command with a parser is retried on the same
+        connection: reconnecting is slow and can fail, so it is only worth it
+        once the light stays silent. Without a parser, a late reply could be
+        taken for the reply to the retry, so _send_command reconnects first.
+        (After a failed write it has already dropped the connection.)
 
         Connection failures are not retried here: establish_connection has
         already retried with backoff, and stacking retries would make a call
@@ -309,7 +507,7 @@ class ONFLightBLEClient:
         """
         for attempt in range(1, COMMAND_RETRIES + 1):
             try:
-                result = await self._send_command(data, wait_response)
+                result = await self._send_command(data, wait_response, parser)
             except _ConnectionFailedError:
                 return None
             if result is not None:
@@ -317,9 +515,10 @@ class ONFLightBLEClient:
             _LOGGER.debug(
                 "Retry %d/%d for %s", attempt, COMMAND_RETRIES, self._address
             )
-            # Force reconnect on retry
-            async with self._lock:
-                await self._do_disconnect()
+            if attempt > 1:
+                # Still no reply: force a fresh connection for the next try.
+                async with self._lock:
+                    await self._do_disconnect()
         return None
 
     async def get_state(self) -> tuple[int, int] | None:
@@ -328,14 +527,18 @@ class ONFLightBLEClient:
         Returns:
             Tuple of (brightness 0-100, cct_internal 0-100) or None on failure.
         """
-        response = await self._send_with_retry(b"lx?", wait_response=True)
+        response = await self._send_with_retry(
+            b"lx?", wait_response=True, parser=self._parse_state_response
+        )
         if response is None:
             return None
         return self._parse_state_response(response)
 
     async def get_brightness_state(self) -> int | None:
         """Get current brightness from a brightness-only device."""
-        response = await self._send_with_retry(b"lv?", wait_response=True)
+        response = await self._send_with_retry(
+            b"lv?", wait_response=True, parser=self._parse_brightness_response
+        )
         if response is None:
             return None
         return self._parse_brightness_response(response)

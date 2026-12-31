@@ -27,6 +27,7 @@
                 "data": {
                     "poll_interval": "狀態輪詢間隔(秒)",
                     "idle_disconnect": "藍牙閒置斷線(秒)",
+                    "reconnect_interval": "重新連線間隔(秒)",
                     "time_sync_interval": "時鐘同步間隔(分)",
                     "slot_1_enabled": "定時器槽位 1",
                     "slot_1_start": "開啟時間",
@@ -57,6 +58,7 @@
                 "data_description": {
                     "poll_interval": "HA 在背景讀取裝置狀態的間隔（秒）。設為 0 可停用輪詢。",
                     "idle_disconnect": "HA 在閒置指定秒數後自動斷開藍牙連線。設為 0 可在每次命令後立即斷線，設為 -1 可保持永久連線。",
+                    "reconnect_interval": "連線中斷後，HA 嘗試重新連線的間隔（秒）。最小值為 10，預設值為 30。",
                     "time_sync_interval": "自動同步裝置時鐘的間隔（分鐘）。設為 0 可停用。預設值為 1440（24 小時）。",
                     "slot_1_enabled": "啟用此定時器槽位。排程將推送至裝置，由裝置內部時鐘執行",
                     "slot_1_start": "燈光在此時間開啟，並調整至排程亮度。",

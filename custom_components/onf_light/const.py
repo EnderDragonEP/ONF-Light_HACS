@@ -50,7 +50,13 @@ BRIGHTNESS_STEP_PERCENT = 5
 
 # Command timeout
 CONNECT_MAX_ATTEMPTS = 2  # establish_connection attempts per command (it backs off internally)
+CONNECT_TIMEOUT = 90.0  # Upper bound for one connect, including its internal retries
+GATT_TIMEOUT = 10.0  # Upper bound for a single write or notification subscription
+DISCONNECT_TIMEOUT = 15.0  # Upper bound for closing a connection
+DEVICE_APPEAR_TIMEOUT = 10.0  # How long to wait for the light to start advertising again
+DEVICE_APPEAR_CHECK_INTERVAL = 0.5
 BLE_RESPONSE_TIMEOUT = 5.0
+LATE_REPLY_WINDOW = 30.0  # A reply that timed out may still arrive this long; then it counts as lost
 BLE_DISCONNECT_DELAY = 0.3
 COMMAND_RETRIES = 3
 
@@ -64,7 +70,9 @@ STATE_CONFIRM_RETRY_DELAY = 0.12  # Delay between confirmation retries
 # Polling
 UPDATE_INTERVAL_SECONDS = 10  # Poll interval while idle
 UNAVAILABLE_TRACK_FAILURES = 3  # Mark unavailable after N consecutive failures
-UNAVAILABLE_POLL_DIVISOR = 6  # Only poll every Nth interval when unavailable (~60 s)
+RECONNECT_INTERVAL_SECONDS = 30  # Default retry interval after a lost connection
+# No "0 = off": polling pauses while unavailable, so the light would never recover.
+MIN_RECONNECT_INTERVAL_SECONDS = 10
 
 # Timer/schedule
 MAX_TIMERS = 5
@@ -73,6 +81,7 @@ CONF_TIMERS = "timers"
 # Options
 CONF_POLL_INTERVAL = "poll_interval"
 CONF_IDLE_DISCONNECT = "idle_disconnect"
+CONF_RECONNECT_INTERVAL = "reconnect_interval"
 CONF_TIME_SYNC_INTERVAL = "time_sync_interval"
 TIME_SYNC_INTERVAL_MINUTES = 1440  # 24 hours
 

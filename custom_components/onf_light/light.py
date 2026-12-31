@@ -31,16 +31,17 @@ from .const import (
     CONF_IDLE_DISCONNECT,
     CONF_MODEL,
     CONF_POLL_INTERVAL,
+    CONF_RECONNECT_INTERVAL,
     CONF_TIME_SYNC_INTERVAL,
     CONF_TIMERS,
     DOMAIN,
     IDLE_DISCONNECT_SECONDS,
     MAX_TIMERS,
+    RECONNECT_INTERVAL_SECONDS,
     STATE_CONFIRM_RETRIES,
     STATE_CONFIRM_RETRY_DELAY,
     STATE_READBACK_DELAY,
     TIME_SYNC_INTERVAL_MINUTES,
-    UNAVAILABLE_POLL_DIVISOR,
     UNAVAILABLE_TRACK_FAILURES,
     UPDATE_INTERVAL_SECONDS,
     is_brightness_only,
@@ -132,11 +133,12 @@ class ONFLightEntity(LightEntity):
         self._available: bool = True
         self._last_brightness: int = 128
         self._consecutive_failures: int = 0
-        self._poll_skip_counter: int = 0
+        self._refreshing: bool = False
         self._debounce_task: asyncio.Task | None = None
         self._confirm_task: asyncio.Task | None = None
         self._unsub_interval: CALLBACK_TYPE | None = None
         self._unsub_sync_interval: CALLBACK_TYPE | None = None
+        self._unsub_reconnect: CALLBACK_TYPE | None = None
         self._pending_brightness_pct: int | None = None
         self._pending_cct_internal: int | None = None
         self._expected_brightness_pct: int | None = None
@@ -172,11 +174,12 @@ class ONFLightEntity(LightEntity):
         """Run when entity is added to hass."""
         self._restart_poll_timer()
         self._restart_sync_timer()
+        self._restart_reconnect_timer()
         self.async_on_remove(
             self._entry.add_update_listener(self._async_options_updated)
         )
         # Read the initial state now instead of waiting for the first poll tick.
-        self._start_background(self._async_poll_state(), "initial poll")
+        self._start_background(self._async_refresh(), "initial poll")
 
     def _restart_poll_timer(self) -> None:
         """Start or restart the polling timer from the current configured interval."""
@@ -206,6 +209,20 @@ class ONFLightEntity(LightEntity):
                 timedelta(minutes=interval_minutes),
             )
 
+    def _restart_reconnect_timer(self) -> None:
+        """Start or restart the reconnect timer from the current configured interval."""
+        if self._unsub_reconnect is not None:
+            self._unsub_reconnect()
+        self._unsub_reconnect = async_track_time_interval(
+            self.hass,
+            self._async_reconnect,
+            timedelta(
+                seconds=self._entry.options.get(
+                    CONF_RECONNECT_INTERVAL, RECONNECT_INTERVAL_SECONDS
+                )
+            ),
+        )
+
     async def _async_periodic_time_sync(self, _now=None) -> None:
         """Sync the device RTC on the configured schedule."""
         success = await self._client.sync_time()
@@ -216,9 +233,10 @@ class ONFLightEntity(LightEntity):
     async def _async_options_updated(
         self, hass: HomeAssistant, entry: ONFLightConfigEntry
     ) -> None:
-        """Apply updated options: poll interval, idle-disconnect timeout, sync interval."""
+        """Apply updated options: the timer intervals and the idle-disconnect timeout."""
         self._restart_poll_timer()
         self._restart_sync_timer()
+        self._restart_reconnect_timer()
         idle_seconds = float(entry.options.get(CONF_IDLE_DISCONNECT, IDLE_DISCONNECT_SECONDS))
         self._client.set_idle_disconnect_seconds(idle_seconds)
         self.async_write_ha_state()  # Timer attributes come from options.
@@ -230,6 +248,8 @@ class ONFLightEntity(LightEntity):
             self._unsub_interval()
         if self._unsub_sync_interval is not None:
             self._unsub_sync_interval()
+        if self._unsub_reconnect is not None:
+            self._unsub_reconnect()
         self._cancel_task("_debounce_task")
         self._cancel_task("_confirm_task")
         if self._entry.runtime_data.entity is self:
@@ -262,12 +282,11 @@ class ONFLightEntity(LightEntity):
         """Mark entity available and reset connectivity failures."""
         self._available = True
         self._consecutive_failures = 0
-        self._poll_skip_counter = 0
 
-    def _register_failure(self, mark_unavailable: bool = True) -> None:
+    def _register_failure(self) -> None:
         """Track a failed device operation and mark unavailable if needed."""
         self._consecutive_failures += 1
-        if mark_unavailable and self._consecutive_failures >= UNAVAILABLE_TRACK_FAILURES:
+        if self._consecutive_failures >= UNAVAILABLE_TRACK_FAILURES:
             self._available = False
 
     def _set_optimistic_state(self, brightness_pct: int, cct_internal: int | None) -> None:
@@ -312,14 +331,37 @@ class ONFLightEntity(LightEntity):
         self.async_write_ha_state()
 
     async def _async_poll_state(self, _now=None) -> None:
-        """Poll the device state periodically, backing off when unavailable."""
-        if self._has_pending_operation:
+        """Poll the device state periodically."""
+        if self._available:  # _async_reconnect takes over while unavailable.
+            await self._async_refresh()
+
+    async def _async_reconnect(self, _now=None) -> None:
+        """Try to reach the light again after a failure or a lost connection.
+
+        Runs on its own timer, because the poll interval can be an hour long or
+        polling can be disabled.
+        """
+        keep_connected = (
+            self._entry.options.get(CONF_IDLE_DISCONNECT, IDLE_DISCONNECT_SECONDS) < 0
+        )
+        if self._consecutive_failures or (
+            keep_connected and not self._client.is_connected
+        ):
+            await self._async_refresh()
+
+    async def _async_refresh(self) -> None:
+        """Read the state from the device, unless a command or read is running.
+
+        Connecting can take longer than the poll interval; without this check
+        slow attempts would queue up behind each other.
+        """
+        if self._has_pending_operation or self._refreshing:
             return
-        if not self._available:
-            self._poll_skip_counter += 1
-            if self._poll_skip_counter % UNAVAILABLE_POLL_DIVISOR != 0:
-                return
-        await self._sync_state_from_device(mark_unavailable=True)
+        self._refreshing = True
+        try:
+            await self._sync_state_from_device()
+        finally:
+            self._refreshing = False
 
     async def _fetch_state_from_device(self) -> tuple[int, int | None] | None:
         """Fetch raw device state without mutating the entity."""
@@ -476,7 +518,7 @@ class ONFLightEntity(LightEntity):
                 self._confirm_task = None
                 self._clear_expected_state()
 
-    async def _sync_state_from_device(self, mark_unavailable: bool = False) -> None:
+    async def _sync_state_from_device(self) -> None:
         """Read back state from device and push to HA immediately."""
         state = await self._fetch_state_from_device()
         if state is not None:
@@ -485,7 +527,7 @@ class ONFLightEntity(LightEntity):
             self.async_write_ha_state()
             return
 
-        self._register_failure(mark_unavailable=mark_unavailable)
+        self._register_failure()
         self.async_write_ha_state()
 
     # ── HA properties ────────────────────────────────────────────────────────
@@ -637,4 +679,4 @@ class ONFLightEntity(LightEntity):
 
     async def async_update(self) -> None:
         """Refresh state on demand (homeassistant.update_entity)."""
-        await self._async_poll_state()
+        await self._async_refresh()

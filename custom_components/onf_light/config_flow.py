@@ -19,12 +19,15 @@ from .const import (
     CONF_IDLE_DISCONNECT,
     CONF_MODEL,
     CONF_POLL_INTERVAL,
+    CONF_RECONNECT_INTERVAL,
     CONF_TIME_SYNC_INTERVAL,
     CONF_TIMERS,
     DEVICE_NAME_PREFIXES,
     DOMAIN,
     IDLE_DISCONNECT_SECONDS,
     MAX_TIMERS,
+    MIN_RECONNECT_INTERVAL_SECONDS,
+    RECONNECT_INTERVAL_SECONDS,
     TIME_SYNC_INTERVAL_MINUTES,
     UPDATE_INTERVAL_SECONDS,
     is_brightness_only,
@@ -186,12 +189,16 @@ class ONFLightOptionsFlowHandler(OptionsFlow):
         """Store the options and push the new schedule to the light."""
         poll_interval = int(user_input.get(CONF_POLL_INTERVAL, UPDATE_INTERVAL_SECONDS))
         idle_disconnect = int(user_input.get(CONF_IDLE_DISCONNECT, IDLE_DISCONNECT_SECONDS))
+        reconnect_interval = int(
+            user_input.get(CONF_RECONNECT_INTERVAL, RECONNECT_INTERVAL_SECONDS)
+        )
         time_sync_interval = int(user_input.get(CONF_TIME_SYNC_INTERVAL, TIME_SYNC_INTERVAL_MINUTES))
         new_options = {
             **self.config_entry.options,
             CONF_TIMERS: new_timers,
             CONF_POLL_INTERVAL: poll_interval,
             CONF_IDLE_DISCONNECT: idle_disconnect,
+            CONF_RECONNECT_INTERVAL: reconnect_interval,
             CONF_TIME_SYNC_INTERVAL: time_sync_interval,
         }
 
@@ -222,6 +229,9 @@ class ONFLightOptionsFlowHandler(OptionsFlow):
         current_idle = self.config_entry.options.get(
             CONF_IDLE_DISCONNECT, IDLE_DISCONNECT_SECONDS
         )
+        current_reconnect = self.config_entry.options.get(
+            CONF_RECONNECT_INTERVAL, RECONNECT_INTERVAL_SECONDS
+        )
         current_sync = self.config_entry.options.get(
             CONF_TIME_SYNC_INTERVAL, TIME_SYNC_INTERVAL_MINUTES
         )
@@ -240,6 +250,16 @@ class ONFLightOptionsFlowHandler(OptionsFlow):
                 selector.NumberSelector(
                     selector.NumberSelectorConfig(
                         min=-1,
+                        max=3600,
+                        unit_of_measurement="s",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                )
+            ),
+            vol.Optional(CONF_RECONNECT_INTERVAL, default=current_reconnect): (
+                selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=MIN_RECONNECT_INTERVAL_SECONDS,
                         max=3600,
                         unit_of_measurement="s",
                         mode=selector.NumberSelectorMode.BOX,

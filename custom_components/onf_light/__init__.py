@@ -1,8 +1,8 @@
 """The ONF Light integration."""
 from __future__ import annotations
 
-from homeassistant.const import CONF_ADDRESS, Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.const import CONF_ADDRESS, EVENT_HOMEASSISTANT_CLOSE, Platform
+from homeassistant.core import Event, HomeAssistant
 
 from .ble_client import ONFLightBLEClient
 from .const import (
@@ -49,6 +49,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ONFLightConfigEntry) -> 
     entry.runtime_data = ONFLightData(client=client, coordinator=coordinator)
     # Only reads in-memory data, so it never fails; avoids empty sensors at startup.
     await coordinator.async_config_entry_first_refresh()
+
+    async def _async_close(_event: Event) -> None:
+        """Close the link at the end of shutdown; BlueZ would keep it open.
+
+        Not on EVENT_HOMEASSISTANT_STOP: a command from a shutdown automation
+        may still be on its way when that event fires.
+        """
+        await client.stop()
+
+    entry.async_on_unload(
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_CLOSE, _async_close)
+    )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
@@ -57,5 +69,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: ONFLightConfigEntry) ->
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
-        await entry.runtime_data.client.disconnect()
+        await entry.runtime_data.client.stop()
     return unload_ok

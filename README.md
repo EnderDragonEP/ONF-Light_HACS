@@ -22,7 +22,7 @@ This project implements the same protocol and device-specific behavior observed 
 - Model-aware behavior — brightness-only models handled correctly
 - Optimistic updates, debounce, and readback confirmation to reduce UI bounce
 - Hybrid BLE connection with configurable idle timeout and per-command retries
-- Polling backoff when device is unreachable — reduces unnecessary BLE traffic
+- Automatic reconnect after a lost connection, with a configurable retry interval
 - Automatic device discovery via Home Assistant Bluetooth
 
 ### On-device scheduling
@@ -39,12 +39,13 @@ Without clock sync, on-device timers may drift or fire at incorrect times after 
 
 ### Connection management
 
-The integration's options UI exposes three connection settings:
+The integration's options UI exposes four connection settings:
 
 | Setting | Default | Description |
 |---|---|---|
 | State Poll Interval | 10 s | How often HA polls device state in the background. Set to 0 to disable polling (HA updates only after sending a command). Setting above your idle disconnect value allows the device to disconnect between polls — useful for app coexistence. |
 | BLE Idle Disconnect | 30 s | Seconds of inactivity before HA drops the BLE connection. Set to -1 to keep permanently connected. |
+| Reconnect Interval | 30 s | How often HA tries to reach the light again after losing the connection (10–3600 s). Works even when polling is disabled. |
 | Clock Sync Interval | 1440 min | How often to automatically sync the device clock. Set to 0 to disable. |
 
 ### Diagnostic entities
@@ -120,7 +121,7 @@ If the light is out of range when you save a schedule, the schedule is kept and 
 
 ## Troubleshooting
 
-- **Device becomes unavailable:** Ensure the Bluetooth adapter is enabled and within range. The integration automatically backs off polling when the device is unreachable. Reload the integration if needed.
+- **Device becomes unavailable:** Ensure the Bluetooth adapter is enabled and within range. The integration keeps trying to reconnect until the light is back (every 30 seconds by default). With a USB Bluetooth dongle, use a USB extension cable: USB 3 ports can interfere with Bluetooth.
 - **Changes not applying:** Check Home Assistant logs for BLE communication errors. Ensure the device is powered on and not exclusively connected to another app. Raising the poll interval above the idle disconnect value allows the app to use the device between polls.
 - **Timers not firing at the right time:** Use the Sync Device Clock button to manually resync the device RTC. The integration syncs automatically on connect, but the device clock may drift after extended power loss.
 

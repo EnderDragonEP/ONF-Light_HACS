@@ -27,6 +27,7 @@
                 "data": {
                     "poll_interval": "State Poll Interval (Seconds)",
                     "idle_disconnect": "BLE Idle Disconnect (Seconds)",
+                    "reconnect_interval": "Reconnect Interval (Seconds)",
                     "time_sync_interval": "Clock Sync Interval (Minutes)",
                     "slot_1_enabled": "Timer Slot 1",
                     "slot_1_start": "On Time",
@@ -57,6 +58,7 @@
                 "data_description": {
                     "poll_interval": "How often HA reads the device state in the background. Set to 0 to disable.",
                     "idle_disconnect": "Seconds of inactivity before HA drops the BLE connection. 0 to drop immediately after each command, -1 to stay permanently connected.",
+                    "reconnect_interval": "How often HA tries to reach the light again after losing the connection. Minimum is 10, default is 30.",
                     "time_sync_interval": "How often HA automatically sync the device clock. Set to 0 to disable. Default is 1440 (24 hours).",
                     "slot_1_enabled": "Enable this timer slot. The schedule is pushed to the device and runs from its internal clock.",
                     "slot_1_start": "The time the light turns on to the scheduled brightness.",

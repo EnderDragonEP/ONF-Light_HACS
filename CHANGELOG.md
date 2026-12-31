@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Bluetooth connection fixes
+
+- **Lights reconnect by themselves after a lost connection.** Home Assistant now tries again every 30 seconds, and you can change this with the new **Reconnect Interval** setting in the device configuration. Before, the wait was up to six times the poll interval. With polling disabled it never tried again by itself, and kept showing the last state you asked for.
+- **A stuck Bluetooth call no longer blocks the light forever.** Every Bluetooth operation now has a time limit. Before, one call that never finished blocked all later commands, and reloading the integration did not help.
+- **One missed reply to a state read no longer drops the connection.** The read is first sent again over the same connection.
+- **Connections are no longer left open by accident.** Moving a slider while the light was connecting or disconnecting could leave a connection open that nothing used, which can keep the light from being found again. Leftover connections, also from before a restart, are now closed before connecting.
+- **Repeated disconnects no longer use up system resources.** Each unexpected disconnect left a system connection open on recent Home Assistant versions.
+- **Fewer log messages.** A light that can't be reached is logged as a warning once, and again when it is back.
+
 ## 1.2.1
 
 ### Fixes
