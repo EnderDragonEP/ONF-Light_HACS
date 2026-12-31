@@ -12,6 +12,7 @@ from homeassistant.components.bluetooth import (
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import selector
 
 from .const import (
@@ -25,19 +26,35 @@ from .const import (
     DEVICE_NAME_PREFIXES,
     DOMAIN,
     IDLE_DISCONNECT_SECONDS,
-    MAX_TIMERS,
     MIN_RECONNECT_INTERVAL_SECONDS,
     RECONNECT_INTERVAL_SECONDS,
     TIME_SYNC_INTERVAL_MINUTES,
     UPDATE_INTERVAL_SECONDS,
     is_brightness_only,
     kelvin_range_for_type,
-    kelvin_to_cct_internal,
     resolve_device_type,
 )
-from .helpers import default_kelvin, normalize_timer_list, parse_time
+from .helpers import default_kelvin, normalize_timer_list, timers_from_form
 
 _LOGGER = logging.getLogger(__name__)
+
+# Connection Settings page: option key -> (default, minimum, maximum, unit)
+CONNECTION_OPTIONS: dict[str, tuple[float, int, int, str]] = {
+    CONF_POLL_INTERVAL: (UPDATE_INTERVAL_SECONDS, 0, 3600, "s"),
+    CONF_IDLE_DISCONNECT: (IDLE_DISCONNECT_SECONDS, -1, 3600, "s"),
+    CONF_RECONNECT_INTERVAL: (
+        RECONNECT_INTERVAL_SECONDS,
+        MIN_RECONNECT_INTERVAL_SECONDS,
+        3600,
+        "s",
+    ),
+    CONF_TIME_SYNC_INTERVAL: (TIME_SYNC_INTERVAL_MINUTES, 0, 10080, "min"),
+}
+
+
+def _with_seconds(time_str: str) -> str:
+    """Return a stored HH:MM time as the HH:MM:SS the time selector uses."""
+    return time_str + ":00" if len(time_str) == 5 else time_str
 
 
 class ONFLightConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -164,153 +181,118 @@ class ONFLightConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class ONFLightOptionsFlowHandler(OptionsFlow):
-    """Options flow for configuring timers via the gear icon."""
+    """Options flow behind the gear icon: a menu that leads to two pages."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Show timer configuration form."""
+        """Let the user choose between the timer schedules and the connection settings."""
+        return self.async_show_menu(
+            step_id="init", menu_options=["timers", "connection"]
+        )
+
+    async def async_step_timers(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Edit the timer schedules and send them to the light."""
         device_type = self.config_entry.data.get(CONF_DEVICE_TYPE)
-        brightness_only = is_brightness_only(device_type)
-        min_k, max_k = kelvin_range_for_type(device_type)
-
-        timers = normalize_timer_list(self.config_entry.options.get(CONF_TIMERS, []))
-
         if user_input is not None:
-            new_timers = self._parse_form(user_input, brightness_only, min_k, max_k, device_type)
-            return self._save(user_input, new_timers)
+            timers = timers_from_form(user_input, device_type)
+            self._send_timers_to_light(timers)
+            return self._save({CONF_TIMERS: timers})
 
         return self.async_show_form(
-            step_id="init",
-            data_schema=self._build_schema(timers, brightness_only, min_k, max_k),
+            step_id="timers", data_schema=self._timers_schema(device_type)
         )
 
-    def _save(self, user_input: dict[str, Any], new_timers: list[dict]) -> ConfigFlowResult:
-        """Store the options and push the new schedule to the light."""
-        poll_interval = int(user_input.get(CONF_POLL_INTERVAL, UPDATE_INTERVAL_SECONDS))
-        idle_disconnect = int(user_input.get(CONF_IDLE_DISCONNECT, IDLE_DISCONNECT_SECONDS))
-        reconnect_interval = int(
-            user_input.get(CONF_RECONNECT_INTERVAL, RECONNECT_INTERVAL_SECONDS)
-        )
-        time_sync_interval = int(user_input.get(CONF_TIME_SYNC_INTERVAL, TIME_SYNC_INTERVAL_MINUTES))
-        new_options = {
-            **self.config_entry.options,
-            CONF_TIMERS: new_timers,
-            CONF_POLL_INTERVAL: poll_interval,
-            CONF_IDLE_DISCONNECT: idle_disconnect,
-            CONF_RECONNECT_INTERVAL: reconnect_interval,
-            CONF_TIME_SYNC_INTERVAL: time_sync_interval,
-        }
+    async def async_step_connection(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Edit the connection settings. The timer schedule is left alone."""
+        if user_input is not None:
+            return self._save(
+                {key: int(user_input[key]) for key in CONNECTION_OPTIONS}
+            )
 
+        return self.async_show_form(
+            step_id="connection", data_schema=self._connection_schema()
+        )
+
+    def _save(self, changes: dict[str, Any]) -> ConfigFlowResult:
+        """Store the changed options and keep all the others."""
+        return self.async_create_entry(
+            title="", data={**self.config_entry.options, **changes}
+        )
+
+    def _send_timers_to_light(self, timers: list[dict[str, Any]]) -> None:
+        """Send the schedule in the background, so the dialog closes right away.
+
+        The light may be slow or out of range; a failed push is retried when
+        it is reachable again.
+        """
         runtime_data = getattr(self.config_entry, "runtime_data", None)
         entity = runtime_data.entity if runtime_data is not None else None
         if entity is not None:
-            # Send in the background so the dialog closes even if the light
-            # is slow or out of range; a failed push is retried on reconnect.
             self.config_entry.async_create_background_task(
                 self.hass,
-                entity.async_send_timers_to_device(new_timers),
+                entity.async_send_timers_to_device(timers),
                 f"{DOMAIN} options timer push",
             )
 
-        return self.async_create_entry(title="", data=new_options)
+    def _connection_schema(self) -> vol.Schema:
+        """Build the Connection Settings page."""
+        options = self.config_entry.options
+        return vol.Schema(
+            {
+                vol.Optional(key, default=options.get(key, default)): (
+                    selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=minimum,
+                            max=maximum,
+                            unit_of_measurement=unit,
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    )
+                )
+                for key, (default, minimum, maximum, unit) in CONNECTION_OPTIONS.items()
+            }
+        )
 
-    def _build_schema(
-        self,
-        timers: list[dict],
-        brightness_only: bool,
-        min_k: int,
-        max_k: int,
-    ) -> vol.Schema:
-        """Build the timer configuration form schema."""
-        current_interval = self.config_entry.options.get(
-            CONF_POLL_INTERVAL, UPDATE_INTERVAL_SECONDS
-        )
-        current_idle = self.config_entry.options.get(
-            CONF_IDLE_DISCONNECT, IDLE_DISCONNECT_SECONDS
-        )
-        current_reconnect = self.config_entry.options.get(
-            CONF_RECONNECT_INTERVAL, RECONNECT_INTERVAL_SECONDS
-        )
-        current_sync = self.config_entry.options.get(
-            CONF_TIME_SYNC_INTERVAL, TIME_SYNC_INTERVAL_MINUTES
-        )
-        schema: dict = {
-            vol.Optional(CONF_POLL_INTERVAL, default=current_interval): (
-                selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=3600,
-                        unit_of_measurement="s",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                )
-            ),
-            vol.Optional(CONF_IDLE_DISCONNECT, default=current_idle): (
-                selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=-1,
-                        max=3600,
-                        unit_of_measurement="s",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                )
-            ),
-            vol.Optional(CONF_RECONNECT_INTERVAL, default=current_reconnect): (
-                selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=MIN_RECONNECT_INTERVAL_SECONDS,
-                        max=3600,
-                        unit_of_measurement="s",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                )
-            ),
-            vol.Optional(CONF_TIME_SYNC_INTERVAL, default=current_sync): (
-                selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=10080,
-                        unit_of_measurement="min",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                )
-            ),
-        }
-        mid_k = default_kelvin(self.config_entry.data.get(CONF_DEVICE_TYPE))
+    def _timers_schema(self, device_type: int | None) -> vol.Schema:
+        """Build the Timer Schedules page: one collapsible section per timer.
 
+        A section starts open when its timer is enabled.
+        """
+        brightness_only = is_brightness_only(device_type)
+        min_k, max_k = kelvin_range_for_type(device_type)
+        mid_k = default_kelvin(device_type)
+        timers = normalize_timer_list(self.config_entry.options.get(CONF_TIMERS, []))
+
+        schema: dict = {}
         for i, timer in enumerate(timers, start=1):
             active = timer.get("active", False)
-            start = timer.get("start", "07:00:00")
-            end = timer.get("end", "22:00:00")
-            if len(start) == 5:
-                start += ":00"
-            if len(end) == 5:
-                end += ":00"
-            brightness = timer.get("brightness", 80)
-
-            schema[vol.Optional(f"slot_{i}_enabled", default=active)] = (
-                selector.BooleanSelector()
-            )
-            schema[vol.Optional(f"slot_{i}_start", default=start)] = (
-                selector.TimeSelector()
-            )
-            schema[vol.Optional(f"slot_{i}_end", default=end)] = (
-                selector.TimeSelector()
-            )
-            schema[vol.Optional(f"slot_{i}_brightness", default=brightness)] = (
-                selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0,
-                        max=100,
-                        unit_of_measurement="%",
-                        mode=selector.NumberSelectorMode.SLIDER,
+            fields: dict = {
+                vol.Optional("enabled", default=active): selector.BooleanSelector(),
+                vol.Optional(
+                    "start", default=_with_seconds(timer.get("start", "07:00"))
+                ): selector.TimeSelector(),
+                vol.Optional(
+                    "end", default=_with_seconds(timer.get("end", "22:00"))
+                ): selector.TimeSelector(),
+                vol.Optional("brightness", default=timer.get("brightness", 80)): (
+                    selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0,
+                            max=100,
+                            unit_of_measurement="%",
+                            mode=selector.NumberSelectorMode.SLIDER,
+                        )
                     )
-                )
-            )
+                ),
+            }
             if not brightness_only:
                 default_k = timer.get("color_temp_kelvin", mid_k)
-                schema[vol.Optional(f"slot_{i}_color_temp", default=default_k)] = (
+                fields[vol.Optional("color_temp", default=default_k)] = (
                     selector.NumberSelector(
                         selector.NumberSelectorConfig(
                             min=min_k,
@@ -320,47 +302,8 @@ class ONFLightOptionsFlowHandler(OptionsFlow):
                         )
                     )
                 )
+            schema[vol.Required(f"timer_{i}")] = section(
+                vol.Schema(fields), {"collapsed": not active}
+            )
 
         return vol.Schema(schema)
-
-    def _parse_form(
-        self,
-        user_input: dict[str, Any],
-        brightness_only: bool,
-        min_k: int,
-        max_k: int,
-        device_type: int | None,
-    ) -> list[dict]:
-        """Parse form values into the timer list structure."""
-        timers: list[dict] = []
-        for i in range(1, MAX_TIMERS + 1):
-            enabled = user_input.get(f"slot_{i}_enabled", False)
-            if not enabled:
-                timers.append({"active": False})
-                continue
-
-            start: str = user_input.get(f"slot_{i}_start", "07:00:00")
-            end: str = user_input.get(f"slot_{i}_end", "22:00:00")
-            brightness = int(user_input.get(f"slot_{i}_brightness", 80))
-            sh, sm = parse_time(start)
-            eh, em = parse_time(end)
-            start_hm = f"{sh:02d}:{sm:02d}"
-            end_hm = f"{eh:02d}:{em:02d}"
-
-            timer: dict[str, Any] = {
-                "active": True,
-                "start": start_hm,
-                "end": end_hm,
-                "start_hour": sh,
-                "start_minute": sm,
-                "end_hour": eh,
-                "end_minute": em,
-                "brightness": max(0, min(100, brightness)),
-            }
-            if not brightness_only:
-                k = int(user_input.get(f"slot_{i}_color_temp", default_kelvin(device_type)))
-                k = max(min_k, min(max_k, k))
-                timer["color_temp_kelvin"] = k
-                timer["cct_internal"] = kelvin_to_cct_internal(k, device_type)
-            timers.append(timer)
-        return timers

@@ -23,68 +23,119 @@
         "step": {
             "init": {
                 "title": "Device Configuration",
-                "description": "Adjust connection settings and configure up to 5 automatic lighting schedules. Schedules are stored on the device and run from its internal clock, no active Bluetooth connection is needed during scheduled operation.",
+                "menu_options": {
+                    "timers": "Timer Schedules",
+                    "connection": "Connection Settings"
+                },
+                "menu_option_descriptions": {
+                    "timers": "Up to 5 automatic lighting schedules that are stored on the device.",
+                    "connection": "Polling, idle disconnect, reconnecting and clock sync."
+                }
+            },
+            "timers": {
+                "title": "Timer Schedules",
+                "description": "Configure up to 5 automatic lighting schedules. Schedules are stored on the device and run from its internal clock, no active Bluetooth connection is needed during scheduled operation. Saving this page sends the schedule to the device.",
+                "sections": {
+                    "timer_1": {
+                        "name": "Timer 1",
+                        "data": {
+                            "enabled": "Enabled",
+                            "start": "On Time",
+                            "end": "Off Time",
+                            "brightness": "Brightness",
+                            "color_temp": "Color Temperature"
+                        },
+                        "data_description": {
+                            "enabled": "Enable this timer slot. The schedule is pushed to the device and runs from its internal clock.",
+                            "start": "The time the light turns on to the scheduled brightness.",
+                            "end": "The time the light turns off at the end of the scheduled period.",
+                            "brightness": "Light level during the scheduled period.",
+                            "color_temp": "Color temperature in Kelvin for the scheduled period. Ignored on brightness-only devices."
+                        }
+                    },
+                    "timer_2": {
+                        "name": "Timer 2",
+                        "data": {
+                            "enabled": "Enabled",
+                            "start": "On Time",
+                            "end": "Off Time",
+                            "brightness": "Brightness",
+                            "color_temp": "Color Temperature"
+                        },
+                        "data_description": {
+                            "enabled": "Enable this timer slot. The schedule is pushed to the device and runs from its internal clock.",
+                            "start": "The time the light turns on to the scheduled brightness.",
+                            "end": "The time the light turns off at the end of the scheduled period.",
+                            "brightness": "Light level during the scheduled period.",
+                            "color_temp": "Color temperature in Kelvin for the scheduled period. Ignored on brightness-only devices."
+                        }
+                    },
+                    "timer_3": {
+                        "name": "Timer 3",
+                        "data": {
+                            "enabled": "Enabled",
+                            "start": "On Time",
+                            "end": "Off Time",
+                            "brightness": "Brightness",
+                            "color_temp": "Color Temperature"
+                        },
+                        "data_description": {
+                            "enabled": "Enable this timer slot. The schedule is pushed to the device and runs from its internal clock.",
+                            "start": "The time the light turns on to the scheduled brightness.",
+                            "end": "The time the light turns off at the end of the scheduled period.",
+                            "brightness": "Light level during the scheduled period.",
+                            "color_temp": "Color temperature in Kelvin for the scheduled period. Ignored on brightness-only devices."
+                        }
+                    },
+                    "timer_4": {
+                        "name": "Timer 4",
+                        "data": {
+                            "enabled": "Enabled",
+                            "start": "On Time",
+                            "end": "Off Time",
+                            "brightness": "Brightness",
+                            "color_temp": "Color Temperature"
+                        },
+                        "data_description": {
+                            "enabled": "Enable this timer slot. The schedule is pushed to the device and runs from its internal clock.",
+                            "start": "The time the light turns on to the scheduled brightness.",
+                            "end": "The time the light turns off at the end of the scheduled period.",
+                            "brightness": "Light level during the scheduled period.",
+                            "color_temp": "Color temperature in Kelvin for the scheduled period. Ignored on brightness-only devices."
+                        }
+                    },
+                    "timer_5": {
+                        "name": "Timer 5",
+                        "data": {
+                            "enabled": "Enabled",
+                            "start": "On Time",
+                            "end": "Off Time",
+                            "brightness": "Brightness",
+                            "color_temp": "Color Temperature"
+                        },
+                        "data_description": {
+                            "enabled": "Enable this timer slot. The schedule is pushed to the device and runs from its internal clock.",
+                            "start": "The time the light turns on to the scheduled brightness.",
+                            "end": "The time the light turns off at the end of the scheduled period.",
+                            "brightness": "Light level during the scheduled period.",
+                            "color_temp": "Color temperature in Kelvin for the scheduled period. Ignored on brightness-only devices."
+                        }
+                    }
+                }
+            },
+            "connection": {
+                "title": "Connection Settings",
                 "data": {
                     "poll_interval": "State Poll Interval (Seconds)",
                     "idle_disconnect": "BLE Idle Disconnect (Seconds)",
                     "reconnect_interval": "Reconnect Interval (Seconds)",
-                    "time_sync_interval": "Clock Sync Interval (Minutes)",
-                    "slot_1_enabled": "Timer Slot 1",
-                    "slot_1_start": "On Time",
-                    "slot_1_end": "Off Time",
-                    "slot_1_brightness": "Brightness",
-                    "slot_1_color_temp": "Color Temperature",
-                    "slot_2_enabled": "Timer Slot 2",
-                    "slot_2_start": "On Time",
-                    "slot_2_end": "Off Time",
-                    "slot_2_brightness": "Brightness",
-                    "slot_2_color_temp": "Color Temperature",
-                    "slot_3_enabled": "Timer Slot 3",
-                    "slot_3_start": "On Time",
-                    "slot_3_end": "Off Time",
-                    "slot_3_brightness": "Brightness",
-                    "slot_3_color_temp": "Color Temperature",
-                    "slot_4_enabled": "Timer Slot 4",
-                    "slot_4_start": "On Time",
-                    "slot_4_end": "Off Time",
-                    "slot_4_brightness": "Brightness",
-                    "slot_4_color_temp": "Color Temperature",
-                    "slot_5_enabled": "Timer Slot 5",
-                    "slot_5_start": "On Time",
-                    "slot_5_end": "Off Time",
-                    "slot_5_brightness": "Brightness",
-                    "slot_5_color_temp": "Color Temperature"
+                    "time_sync_interval": "Clock Sync Interval (Minutes)"
                 },
                 "data_description": {
                     "poll_interval": "How often HA reads the device state in the background. Set to 0 to disable.",
                     "idle_disconnect": "Seconds of inactivity before HA drops the BLE connection. 0 to drop immediately after each command, -1 to stay permanently connected.",
                     "reconnect_interval": "How often HA tries to reach the light again after losing the connection. Minimum is 10, default is 30.",
-                    "time_sync_interval": "How often HA automatically sync the device clock. Set to 0 to disable. Default is 1440 (24 hours).",
-                    "slot_1_enabled": "Enable this timer slot. The schedule is pushed to the device and runs from its internal clock.",
-                    "slot_1_start": "The time the light turns on to the scheduled brightness.",
-                    "slot_1_end": "The time the light turns off at the end of the scheduled period.",
-                    "slot_1_brightness": "Light level during the scheduled period.",
-                    "slot_1_color_temp": "Color temperature in Kelvin for the scheduled period. Ignored on brightness-only devices.",
-                    "slot_2_enabled": "Enable this timer slot. The schedule is pushed to the device and runs from its internal clock.",
-                    "slot_2_start": "The time the light turns on to the scheduled brightness.",
-                    "slot_2_end": "The time the light turns off at the end of the scheduled period.",
-                    "slot_2_brightness": "Light level during the scheduled period.",
-                    "slot_2_color_temp": "Color temperature in Kelvin for the scheduled period. Ignored on brightness-only devices.",
-                    "slot_3_enabled": "Enable this timer slot. The schedule is pushed to the device and runs from its internal clock.",
-                    "slot_3_start": "The time the light turns on to the scheduled brightness.",
-                    "slot_3_end": "The time the light turns off at the end of the scheduled period.",
-                    "slot_3_brightness": "Light level during the scheduled period.",
-                    "slot_3_color_temp": "Color temperature in Kelvin for the scheduled period. Ignored on brightness-only devices.",
-                    "slot_4_enabled": "Enable this timer slot. The schedule is pushed to the device and runs from its internal clock.",
-                    "slot_4_start": "The time the light turns on to the scheduled brightness.",
-                    "slot_4_end": "The time the light turns off at the end of the scheduled period.",
-                    "slot_4_brightness": "Light level during the scheduled period.",
-                    "slot_4_color_temp": "Color temperature in Kelvin for the scheduled period. Ignored on brightness-only devices.",
-                    "slot_5_enabled": "Enable this timer slot. The schedule is pushed to the device and runs from its internal clock.",
-                    "slot_5_start": "The time the light turns on to the scheduled brightness.",
-                    "slot_5_end": "The time the light turns off at the end of the scheduled period.",
-                    "slot_5_brightness": "Light level during the scheduled period.",
-                    "slot_5_color_temp": "Color temperature in Kelvin for the scheduled period. Ignored on brightness-only devices."
+                    "time_sync_interval": "How often HA automatically sync the device clock. Set to 0 to disable. Default is 1440 (24 hours)."
                 }
             }
         }

@@ -12,7 +12,7 @@ This project implements the same protocol and device-specific behavior observed 
 
 **Warning:** This integration communicates directly with Bluetooth devices. It requires a Home Assistant host with a working Bluetooth adapter and appropriate OS-level Bluetooth permissions.
 
-**Note:** Manually controlling the light — either through HA or the official app — switches the device into manual mode and disables the active schedule. To resume scheduled operation, re-push the schedules by saving the options form (gear icon) or re-enabling them in the official app.
+**Note:** Manually controlling the light — either through HA or the official app — switches the device into manual mode and disables the active schedule. To resume scheduled operation, re-push the schedules by saving the Timer Schedules page (gear icon) or re-enabling them in the official app.
 
 ---
 
@@ -29,7 +29,7 @@ This project implements the same protocol and device-specific behavior observed 
 
 Up to 5 automatic lighting schedules can be stored directly on the device and run from its internal real-time clock. **No active Bluetooth connection is required while a schedule is running.** Schedules survive power loss once the device clock is synced.
 
-Schedules can be configured through the integration's options UI (gear icon) or via HA services.
+Schedules can be configured on the Timer Schedules page of the integration's options UI (gear icon) or via HA services.
 
 ### Device time synchronization
 
@@ -39,7 +39,7 @@ Without clock sync, on-device timers may drift or fire at incorrect times after 
 
 ### Connection management
 
-The integration's options UI exposes four connection settings:
+The Connection Settings page of the integration's options UI (gear icon) has four settings. Saving it does not send the timer schedule to the light.
 
 | Setting | Default | Description |
 |---|---|---|
@@ -111,7 +111,7 @@ The Kelvin range matches what the official ONF Link app shows for each model:
 
 ### Timer schedules
 
-Open the integration's gear icon (⚙) in **Settings → Integrations** to configure up to 5 timer slots. Each slot has an on time, off time, brightness, and (for CCT devices) a color temperature. Schedules are pushed to the device and run from its internal clock — they continue to operate even when HA is offline.
+Open the integration's gear icon (⚙) in **Settings → Integrations** and choose **Timer Schedules** to configure up to 5 timer slots. Each timer has its own section, which is open when the timer is enabled. Each slot has an on time, off time, brightness, and (for CCT devices) a color temperature. Schedules are pushed to the device and run from its internal clock — they continue to operate even when HA is offline.
 
 Like the official app, the integration writes enabled slots to the light in order with no gaps. For example, if only slots 2 and 4 are enabled in HA, they are stored as the light's first and second timers, so the app can show them.
 

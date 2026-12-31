@@ -10,7 +10,9 @@ from .const import (
     BRIGHTNESS_STEP_PERCENT,
     MAX_TIMERS,
     is_blue_white,
+    is_brightness_only,
     kelvin_range_for_type,
+    kelvin_to_cct_internal,
 )
 
 
@@ -87,6 +89,43 @@ def compact_timers(timers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     active = [dict(timer) for timer in timers if timer.get("active")]
     return normalize_timer_list(active)
+
+
+def timers_from_form(
+    form: dict[str, Any], device_type: int | None
+) -> list[dict[str, Any]]:
+    """Turn the submitted Timer Schedules page into the stored timer list.
+
+    form maps "timer_1" ... "timer_5" to that section's fields: enabled, start,
+    end, brightness and, on models with colour temperature, color_temp (Kelvin).
+    A timer that is not enabled is stored without its other fields.
+    """
+    brightness_only = is_brightness_only(device_type)
+    min_k, max_k = kelvin_range_for_type(device_type)
+    timers: list[dict[str, Any]] = []
+    for slot in range(1, MAX_TIMERS + 1):
+        fields = form[f"timer_{slot}"]
+        if not fields["enabled"]:
+            timers.append({"active": False})
+            continue
+        start_hour, start_minute = parse_time(fields["start"])
+        end_hour, end_minute = parse_time(fields["end"])
+        timer: dict[str, Any] = {
+            "active": True,
+            "start": f"{start_hour:02d}:{start_minute:02d}",
+            "end": f"{end_hour:02d}:{end_minute:02d}",
+            "start_hour": start_hour,
+            "start_minute": start_minute,
+            "end_hour": end_hour,
+            "end_minute": end_minute,
+            "brightness": max(0, min(100, int(fields["brightness"]))),
+        }
+        if not brightness_only:
+            kelvin = max(min_k, min(max_k, int(fields["color_temp"])))
+            timer["color_temp_kelvin"] = kelvin
+            timer["cct_internal"] = kelvin_to_cct_internal(kelvin, device_type)
+        timers.append(timer)
+    return timers
 
 
 def relabel_timer_kelvin(

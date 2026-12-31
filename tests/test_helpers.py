@@ -15,6 +15,7 @@ from onf_light.helpers import (
     normalize_timer_list,
     parse_time,
     relabel_timer_kelvin,
+    timers_from_form,
 )
 
 STANDARD = 3  # ONF-2S: 3000-6500 K
@@ -132,3 +133,60 @@ def test_relabel_timer_kelvin_keeps_device_value():
     assert new[1] == {"active": False}
     assert old[0]["color_temp_kelvin"] == 3000  # input untouched
     assert relabel_timer_kelvin(new, BLUE_WHITE) is None  # already up to date
+
+
+# ── Timer Schedules page ─────────────────────────────────────────────────────
+
+FLAT_NANO = 1  # FLAT NANO+: brightness only
+
+
+def timer_form(**changed):
+    """A submitted Timer Schedules page: every timer off unless changed."""
+    off = {"enabled": False, "start": "07:00:00", "end": "22:00:00", "brightness": 80, "color_temp": 4750}
+    return {f"timer_{slot}": {**off, **changed.get(f"timer_{slot}", {})} for slot in range(1, 6)}
+
+
+def test_timers_from_form_stores_an_enabled_timer_in_its_own_slot():
+    form = timer_form(
+        timer_2={"enabled": True, "start": "08:30:00", "end": "20:05:00", "brightness": 60.0, "color_temp": 3000}
+    )
+    assert timers_from_form(form, STANDARD) == [
+        {"active": False},
+        {
+            "active": True,
+            "start": "08:30",
+            "end": "20:05",
+            "start_hour": 8,
+            "start_minute": 30,
+            "end_hour": 20,
+            "end_minute": 5,
+            "brightness": 60,
+            "color_temp_kelvin": 3000,
+            "cct_internal": 0,
+        },
+        {"active": False},
+        {"active": False},
+        {"active": False},
+    ]
+
+
+def test_timers_from_form_keeps_colour_inside_the_range_of_the_model():
+    form = timer_form(timer_1={"enabled": True, "color_temp": 20500})
+    standard = timers_from_form(form, STANDARD)[0]  # 3000-6500 K
+    assert (standard["color_temp_kelvin"], standard["cct_internal"]) == (6500, 100)
+    blue = timers_from_form(form, BLUE_WHITE)[0]  # 6500-20500 K, reversed
+    assert (blue["color_temp_kelvin"], blue["cct_internal"]) == (20500, 0)
+
+
+def test_timers_from_form_on_a_brightness_only_model_has_no_colour():
+    form = timer_form(timer_1={"enabled": True})
+    for fields in form.values():
+        del fields["color_temp"]  # The page has no such field on these models.
+    timer = timers_from_form(form, FLAT_NANO)[0]
+    assert timer["brightness"] == 80
+    assert "color_temp_kelvin" not in timer and "cct_internal" not in timer
+
+
+def test_timers_from_form_rejects_a_time_that_is_out_of_range():
+    with pytest.raises(ValueError):
+        timers_from_form(timer_form(timer_1={"enabled": True, "start": "25:00:00"}), STANDARD)
